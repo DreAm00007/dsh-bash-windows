@@ -9,14 +9,6 @@ import { zh } from '../src/client/locales.ts'
 let nextAnimationFrameId = 1
 let animationFrames = new Map<number, FrameRequestCallback>()
 
-function flushAnimationFrames(count: number): void {
-  for (let index = 0; index < count; index += 1) {
-    const callbacks = [...animationFrames.values()]
-    animationFrames.clear()
-    for (const callback of callbacks) callback(index)
-  }
-}
-
 beforeEach(() => {
   nextAnimationFrameId = 1
   animationFrames = new Map()
@@ -39,7 +31,7 @@ afterEach(() => {
 const t = makeTranslate(zh, commonZh)
 
 describe('ReasoningRow', () => {
-  it('follows the latest streaming line, scrolls to its end, then restores the settled first line', () => {
+  it('expands while streaming, then collapses to the settled first line after loading', () => {
     const view = render(
       <AssistantMarkdown
         t={t}
@@ -48,11 +40,11 @@ describe('ReasoningRow', () => {
       />,
     )
     expect(view.getByText('运行中')).toBeTruthy()
-    const summary = view.getByText('Newest reasoning tokens')
-    Object.defineProperties(summary, {
-      scrollWidth: { configurable: true, value: 300 },
-      clientWidth: { configurable: true, value: 100 },
-    })
+    // Auto-expanded while streaming: the full reasoning text is visible in the expanded region
+    const row = view.getByRole('button')
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(view.getByText(/Inspect the session/)).toBeTruthy()
+    expect(view.getByText(/Newest reasoning tokens/)).toBeTruthy()
 
     view.rerender(
       <AssistantMarkdown
@@ -61,12 +53,6 @@ describe('ReasoningRow', () => {
         streaming
       />,
     )
-    expect(summary.scrollLeft).toBe(0)
-    flushAnimationFrames(2)
-    expect(summary.scrollLeft).toBe(0)
-    flushAnimationFrames(1)
-    expect(summary.scrollLeft).toBe(200)
-    expect(summary.getAttribute('data-follow-end')).toBe('true')
 
     view.rerender(
       <AssistantMarkdown
@@ -75,11 +61,10 @@ describe('ReasoningRow', () => {
         streaming={false}
       />,
     )
-    flushAnimationFrames(3)
+    // Auto-collapsed when streaming finishes: collapsed state shows the first-line summary
     expect(view.getByText('Inspect the session')).toBeTruthy()
     expect(view.queryByText('运行中')).toBeNull()
-    expect(summary.scrollLeft).toBe(0)
-    expect(summary.hasAttribute('data-follow-end')).toBe(false)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('expands from either Think or the reasoning summary', () => {

@@ -61,11 +61,20 @@ function catalogSourceEntries(
 export interface Config {
   /** Maximum normalized description length rendered in the session catalog; minimum 3. */
   catalogDescriptionMaxLength?: number
+  /**
+   * Local addition (2026-08-15): defer skill-catalog injection until the session's
+   * first tool call. Default false (official behavior); anchor-first presets set
+   * true — the first request stays on the bootstrap tool pair only, and the model
+   * should not see the full skill list; catalog injection resumes after the first
+   * tool/call.
+   */
+  deferCatalogUntilPromoted?: boolean
 }
 
 /** Validate and default the model-facing skill catalog configuration. */
 export const Config: z<Config> = z.object({
   catalogDescriptionMaxLength: z.number().default(DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH),
+  deferCatalogUntilPromoted: z.boolean().default(false),
 })
 
 /**
@@ -217,6 +226,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     const decision = await next()
     if (decision.kind === 'reject') return decision
     signal.throwIfAborted()
+    // Local addition (2026-08-15): when deferCatalogUntilPromoted is set, do not
+    // inject the skill catalog before the first tool call — the anchor-first preset's
+    // first request stays clean on the bootstrap pair (bash + str_replace_editor).
+    // Catalog resumes after promotion. The promotion signal uses either (tool/call or
+    // assistant/message), matching tool-bootstrap's promoteOn: 'either': the full
+    // catalog returns after the first assistant reply, so a conversation-only test
+    // (no tool calls) does not stay locked on the first round.
+    if (config.deferCatalogUntilPromoted === true) {
+      const promoted = agent.session.events.some(event =>
+        event.type === 'tool/call' || event.type === 'assistant/message',
+      )
+      if (!promoted) return decision
+    }
     const toolVisible = ctx.tools.get(skillTool.name, agent) === skillTool
     const snapshot = toolVisible
       ? await ctx.skills.snapshot({ cwd: agent.session.header.cwd, signal, scope: agent })

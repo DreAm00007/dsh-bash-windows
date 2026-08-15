@@ -357,6 +357,101 @@ class MacProcessInspector extends PosixProcessInspector {
 }
 
 /**
+ * Windows process inspector (local addition 2026-08-15): PTY process inspection for win32.
+ * Windows has no POSIX process groups/sessions, so the process tree is built with
+ * wmic/tasklist and killed with taskkill /T. foregroundPgid/isStdinWaiting are simplified
+ * to the shell itself (a Windows PTY has no foreground-group concept).
+ */
+class WindowsProcessInspector implements ProcessInspector {
+  constructor(private readonly internals: ProcessInspectorInternals) {}
+
+  foregroundPgid(shellPid: number): number | undefined {
+    // Windows 无 POSIX 前台进程组；把 shell 自身当作"前台组"以满足接口。
+    return shellPid
+  }
+
+  isStdinWaiting(_pgid: number): boolean {
+    // Windows 无 syscall 级 stdin 等待检测；保守返回 false（不阻塞输入等待判断）。
+    return false
+  }
+
+  processTree(rootPid: number): ProcessIdentity[] {
+    const entries = this.windowsProcessTable()
+    return processTree(entries, rootPid)
+  }
+
+  processSession(_sessionId: number): ProcessIdentity[] {
+    // Windows 无 POSIX session；返回空。
+    return []
+  }
+
+  isAlive(identity: ProcessIdentity): boolean {
+    try {
+      // process.kill(pid, 0) 信号 0 = 仅存活探测（Node 运行时支持；类型层面 0 不是 Signals，cast 绕开）。
+      const zeroSignal = 0 as unknown as NodeJS.Signals
+      this.internals.kill(identity.pid, zeroSignal)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  signalGroup(pgid: number, _signal: SubprocessTerminalSignal): void {
+    // Windows 无进程组；对 pgid 指向的进程树执行强制结束。
+    this.killTree(pgid)
+  }
+
+  signalProcess(identity: ProcessIdentity, signal: 'SIGTERM' | 'SIGKILL'): void {
+    if (!this.isAlive(identity)) return
+    if (signal === 'SIGKILL') {
+      this.killTree(identity.pid)
+      return
+    }
+    // Windows 没有 SIGTERM 语义；taskkill 不带 /F 是温和请求，尽力而为。
+    try {
+      this.internals.exec('C:\\Windows\\System32\\taskkill.exe', ['/PID', String(identity.pid), '/T'])
+    } catch {
+      // 进程可能已退出；忽略。
+    }
+  }
+
+  private killTree(pid: number): void {
+    try {
+      this.internals.exec('C:\\Windows\\System32\\taskkill.exe', ['/PID', String(pid), '/T', '/F'])
+    } catch {
+      // 进程可能已退出；忽略。
+    }
+  }
+
+  private windowsProcessTable(): ProcessTreeEntry[] {
+    try {
+      // wmic 输出 CSV：Node,CreationDate,ParentProcessId,ProcessId（列序实测确认）
+      const wmic = 'C:\\Windows\\System32\\wbem\\WMIC.exe'
+      const out = this.internals.exec(wmic, [
+        'process', 'get', 'ProcessId,ParentProcessId,CreationDate', '/format:csv',
+      ])
+      const entries: ProcessTreeEntry[] = []
+      for (const line of out.split(/\r?\n/)) {
+        if (!line.includes(',')) continue
+        const parts = line.split(',')
+        // 第 1 列 Node，第 2 列 CreationDate，第 3 列 ParentProcessId，第 4 列 ProcessId
+        const pid = Number(parts[3])
+        const parent = Number(parts[2])
+        if (!Number.isInteger(pid) || pid <= 0) continue
+        entries.push({
+          pid,
+          parentPid: Number.isInteger(parent) && parent > 0 ? parent : 0,
+          started: parts[1] ?? '',
+        })
+      }
+      return entries
+    } catch {
+      return []
+    }
+  }
+}
+
+/**
  * Create the supported platform inspector or fail at plugin load.
  * @param platform - target Node platform.
  * @param arch - target CPU architecture for Linux syscall numbers.
@@ -370,5 +465,6 @@ export function createProcessInspector(
 ): ProcessInspector {
   if (platform === 'linux') return new LinuxProcessInspector(arch, internals)
   if (platform === 'darwin') return new MacProcessInspector(internals)
+  if (platform === 'win32') return new WindowsProcessInspector(internals)
   throw new Error(`subprocess-local: terminal inspection is unsupported on platform ${platform}`)
 }

@@ -25,7 +25,20 @@ function latestLine(text: string): string {
  * @returns the reasoning disclosure.
  */
 export function ReasoningRow({ text, running, t }: { text: string; running: boolean; t: ChatViewSlotProps['t'] }) {
-  const [expanded, setExpanded] = useState(false)
+  // Local addition (2026-08-14): expand while reasoning is streaming, collapse when done.
+  // The initial `expanded` is driven directly by `running` — when the component mounts,
+  // streaming is usually already in progress (the model emits think text first), and a
+  // first-pass useEffect comparison would short-circuit, so useState(running) is needed
+  // to cover "expand on mount". After that, a running true→false transition collapses
+  // automatically; a manual click mid-stream is not overwritten until the next running
+  // state change takes over.
+  const [expanded, setExpanded] = useState(running)
+  const lastRunningRef = useRef(running)
+  useEffect(() => {
+    if (running === lastRunningRef.current) return
+    lastRunningRef.current = running
+    setExpanded(running)
+  }, [running])
   const summaryRef = useRef<HTMLSpanElement>(null)
   const summary = running ? latestLine(text) : firstLine(text)
   const scheduleSummaryScroll = useThrottledVisualUpdate(() => {

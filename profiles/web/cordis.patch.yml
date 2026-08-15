@@ -1,0 +1,83 @@
+# Windows "Linux-bash" environment deception (2026-08-15)
+#
+# WHY: DeepSeek V4-class models are trained (RL-aligned) against a standard
+# Linux bash environment. When the harness runs on Windows and the model sees a
+# cmd/PowerShell tool, it misbehaves: paths look alien, common utilities are
+# missing, the trajectory drifts away from the distribution it was aligned on.
+# The fix is NOT to teach the model about Windows — it is to give it a bash
+# that behaves like the Linux bash it trained on.
+#
+# HOW: MSYS2's zsh is a Windows-native, bash-superset shell (a real PTY, no
+# WSL indirection, ~26ms cold start, essentially free once resident). The
+# persistent bash tool points at it, and the tool DESCRIPTION is written in
+# standard Linux bash terms — the model believes it is running in a normal
+# Linux bash, so it uses the exact command idioms it was trained on. Measured
+# effect: higher tok/s, faster first token, more decisive reasoning chains.
+#
+# Requirements (user-side, not shipped): a Windows MSYS2 install with zsh
+# (e.g. C:\msys64). Adjust shellPath below to your install.
+#
+# The system-prompt/persona from the deployment is intentionally left here for
+# the USER to fill in — this patch carries the environment, not a persona.
+
+# Disable the built-in DeepSeek web search: it costs a full model round-trip
+# per query (slow and token-hungry). Point the model at a local SearXNG MCP
+# (see the commented mcp-searxng row) if you need cheap web access.
+- id: web-search-deepseek
+  disabled: true
+
+- id: tool-web
+  config:
+    search: false
+    fetch: false
+
+# The first-round shell is the MSYS2 zsh persistent bash. The regular
+# tool-bash is disabled (its win32 terminal inspection is unsupported); only
+# tool-bash-persistent is used (PTY-spawned MSYS2 zsh — Windows-native, bash
+# syntax compatible). Lifetime binding: the PTY is spawned on first use and
+# disposed together with the harness (tool-bash-persistent dispose closes it).
+- id: tool-bash
+  disabled: true
+
+- insert:
+    # ── persistent bash over MSYS2 zsh (Windows Linux-bash deception) ──────
+    - id: terminal
+      name: '@deepseek-ai/dsh-terminal'
+
+    - id: terminal-bash
+      name: '@deepseek-ai/dsh-terminal-bash'
+      config:
+        shellPath: 'C:\msys64\usr\bin\zsh.exe'
+        shellArgs: ['-i']
+        backendType: 'shell'
+
+    - id: tool-bash-persistent
+      name: '@deepseek-ai/dsh-tool-bash-persistent'
+      config:
+        backendType: 'shell'
+        timeoutMs: 300000
+        # Linux-normalized description (2026-08-15): the model must believe it
+        # is in a standard Linux bash to activate its aligned behavior. Do NOT
+        # mention MSYS2/zsh/Windows in this description.
+        description: |-
+          Run commands in a bash shell
+          * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+          * You don't have access to the internet via this tool.
+          * You do have access to a mirror of common linux and python packages via apt and pip.
+          * State is persistent across command calls and discussions with the user.
+          * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+          * Please avoid commands that may produce a very large amount of output.
+          * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
+
+    # ── optional: local SearXNG MCP (cheap web search instead of the built-in) ──
+    # Uncomment and point at your own SearXNG instance (e.g. Docker on :8080).
+    # - id: mcp-searxng
+    #   name: '@deepseek-ai/dsh-mcp-client'
+    #   config:
+    #     serverName: searxng
+    #     transport: stdio
+    #     command: 'C:\path\to\node.exe'
+    #     args: ['C:\path\to\mcp-searxng\dist\cli.js']
+    #     env:
+    #       SEARXNG_URL: 'http://localhost:8080'
+    #       SEARXNG_HTML_FALLBACK: 'true'

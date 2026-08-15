@@ -104,17 +104,22 @@ async function run(ctx: Context, task: string, io: HeadlessIo): Promise<void> {
   if (agents === undefined || defaultModel === undefined || sessions === undefined) return
 
   const selection = defaultModel.currentSelection()
-  // This bundle composes no preset roster, so the model-facing rows sit in the
-  // host plane and the agent reads them from the global layer. A deployment
-  // that DOES configure one has to join it here first
-  // (@deepseek-ai/dsh-agent-presets README, "Composing a child agent").
+  // This bundle composes no preset roster by default, so the model-facing rows
+  // sit in the host plane and the agent reads them from the global layer. When
+  // a deployment DOES compose one (agent-presets row injected via --patch), the
+  // agent joins the default preset here, exactly as the agent-presets README
+  // prescribes ("Composing a child agent"); without the row, mount is skipped.
   const { agent } = await agents.create({
     sessionId: SessionId(`session-${randomUUID()}`),
     meta: { cwd: process.cwd() },
     agentOptions: { provider: selection.provider, model: selection.model },
-    setup: (agentCtx) => {
+    setup: async (agentCtx) => {
       const selected: ModelSelectionRef = { current: selection, assembled: undefined }
       installModelSelection(agentCtx, selected)
+      const presets = ctx.get('agentPresets')
+      if (presets !== undefined) {
+        await presets.mount(agentCtx)
+      }
     },
   })
   await agent.whenIdle()

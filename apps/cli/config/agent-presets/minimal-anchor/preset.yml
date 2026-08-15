@@ -1,0 +1,3 @@
+name: minimal-anchor（锚定式 minimal）
+description: Minimal 完整条件（complete + 无 runtime context + 首轮仅两工具）——首轮用官方 Minimal 的 bash+str_replace_editor 锚定会话轨迹，promote 后保持最小工具集，按需解锁重型工具。实测对 DeepSeek V4 系列模型的轨迹激活与输出质量有明显提升。
+order: 7
